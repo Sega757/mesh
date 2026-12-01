@@ -1,0 +1,31 @@
+# mesh
+
+An open, encrypted network protocol, built in the open by [codehubbers](https://github.com/codehubbers).
+
+> **Status: early design.** There is no code yet. Right now we're deciding what mesh should be, so this is the best time to shape it.
+
+## The idea
+
+mesh is a network layer where every connection is encrypted end to end and nobody in the middle can read or tamper with the traffic. It should run over the regular internet and also reach anonymity networks such as Tor and I2P. Names should be resolved by a system the community runs, not a single company.
+
+Areas the project will cover:
+
+- **Transport and routing:** how peers find each other and move packets.
+- **Encryption:** key exchange, identities and forward secrecy.
+- **Naming:** a community-run way to turn names into addresses.
+- **Bridges:** reaching the regular internet, Tor and I2P.
+- **Security research:** threat models, attacks on the design and how AI can help find them.
+
+Hardware (dedicated devices) is out of scope for now. The protocol comes first.
+
+## Get involved
+
+1. Read and join the threads in [Discussions](https://github.com/codehubbers/mesh/discussions).
+2. Say hi in **#mesh** on our Discord: https://discord.gg/NW2YZACf4k
+3. Once the design settles, work will be tracked in [Issues](https://github.com/codehubbers/mesh/issues).
+
+You don't need to be a cryptographer. Reading papers, comparing existing protocols, writing down threat models and asking hard questions all help.
+
+## License
+
+[MIT](LICENSE)
