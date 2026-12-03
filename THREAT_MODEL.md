@@ -11,7 +11,7 @@ Everything below rests on these. If one breaks, the guarantees that depend on it
 1. **There is at least one honest path between any two nodes.** We don't assume most relays are honest, only that an attacker can't control every possible route.
 2. **The crypto primitives hold.** Curve25519, ChaCha20-Poly1305 and BLAKE2s, via the Noise framework.
 3. **Your own device isn't compromised.** mesh can't protect you from malware on your machine or someone holding your unlocked laptop.
-4. **Relays are untrusted by default.** A relay is treated like an ISP: it can see that traffic exists, and nothing more.
+4. **Relays are untrusted by default.** A relay is treated like an ISP: it sees the endpoints it connects and that traffic exists (timing and volume), and nothing more. It never sees content. In v0 the relay fallback is a single hop, so the relay sees both endpoint IPs; hiding the pair from any one relay needs multi-hop, which is planned.
 
 ## Adversaries
 
@@ -37,12 +37,12 @@ Everything below rests on these. If one breaks, the guarantees that depend on it
 | Packet length | A1, A2, A3 | Timing and total volume | Fixed-size cells. The cell size is a versioned protocol parameter, not a hardcoded constant | v0 (padding only) |
 | Being probed or scanned | A1, A2 | Traffic fingerprinting can still reveal that a host runs mesh | Nodes stay silent to unauthenticated packets | v0 |
 | Names pointing to the right key | A3, A4 | There is no global, human-readable namespace in v0 | Petnames (your own address book), using GNS-style signed name→key records so a real naming layer can come later without a flag day | v0 |
-| Reaching peers behind NAT | Operational | Relays still see timing and volume | UDP hole punching through any node acting as rendezvous, relay fallback, reachability check (AutoNAT-style). Relays are untrusted | v0 |
+| Reaching peers behind NAT | A1, A2 (unreachable by default) | Relays still see timing and volume | UDP hole punching through any node acting as rendezvous, relay fallback, reachability check (AutoNAT-style). Relays are untrusted | v0 |
 | Who talks to whom, hidden from relays | A3 | Your first hop sees your IP address | Layered encryption, so each relay only learns the hop before and after it | Planned |
 | Who talks to whom, hidden from network observers | A2, A5 | Timing correlation by a global observer | Cover traffic and dummy packets. The wire format leaves room for them, but they're off by default | Planned |
 | Getting through networks that block UDP | A2 | v0 only speaks UDP | Pluggable transport layer; a second transport that looks like HTTPS ([#5](https://github.com/codehubbers/mesh/discussions/5)) | Planned |
-| Not being surrounded by attacker nodes | A4 | Not promised in v0 | Invite-based trust as policy, not protocol; sticky entry guards designed into the protocol; showing each node how diverse its paths really are | Partial |
-| The invite (voucher) graph | A2, A3, A5 | Open | Treat it as sensitive data: not public, encrypted at rest, synced only to those who need it | Open |
+| Not being surrounded by attacker nodes | A4 | Not promised in v0 | Invite-based trust as policy, not protocol; sticky entry guards designed into the protocol; showing each node how diverse its paths really are. These raise the cost of an attack; none of them is a guarantee | Partial |
+| The invite (voucher) graph | A2, A3, A5 | Each member can already see part of the graph from their own view, and A5 can stitch partial views into the full social map | Treat it as sensitive data: not public, encrypted at rest, minimize what each member's view reveals, never gossip voucher metadata along with routes | Open |
 
 ### Notes on session keys
 
@@ -71,3 +71,4 @@ These are as binding as the promises above. We'd rather say "no" clearly than pr
 - Key backup and rotation that regular people will actually use, since a lost key is a lost identity.
 - How rekey recovers when the two sides drift apart after packet loss, and how the rekey window is specified ([#4](https://github.com/codehubbers/mesh/discussions/4)).
 - Whether the hourly re-handshake survives relay paths, where every extra round trip is another chance to drop.
+- Post-quantum: when to move to a hybrid handshake, and which one. The periodic re-handshake is where it would slot in.
