@@ -1,0 +1,162 @@
+# mesh suite 2: hybrid key establishment
+
+> **Status: draft.** This comes out of the [post-quantum discussion](https://github.com/codehubbers/mesh/discussions/18). It is a design for review, not a frozen cryptographic specification or an implementation recommendation yet.
+
+This document builds on [WIRE_FORMAT.md](WIRE_FORMAT.md) and [THREAT_MODEL.md](THREAT_MODEL.md). It proposes a first public handshake suite that does not depend on one hardness assumption, plus a more conservative suite for people willing to pay a much larger bandwidth cost.
+
+The goal is defense in depth: breaking one component should not be enough to recover a session key. This is not a claim that current ML-KEM parameters are practically broken, that quantum attacks are imminent, or that a hybrid handshake fixes implementation bugs, endpoint compromise, traffic analysis, or identity recovery.
+
+## 1. Suite selection
+
+The existing rule still holds: the version byte selects a complete parameter set. There is no algorithm negotiation.
+
+- **Version 1 is an internal interoperability and test suite.** Its classical-only Noise handshake is useful for testing framing, sessions, and rekeying, but it must not be presented to users as the production suite.
+- **Version 2 is the proposed first public suite.** It uses the default hybrid construction below.
+- **A conservative hybrid uses a different version number.** It is not a runtime fallback from version 2.
+- Unknown versions, patterns, and capabilities fail closed. A peer must never silently remove the post-quantum component or fall back to version 1.
+- The suite name, version, Noise pattern, and parameter set are bound into the Noise prologue or pattern identity and into the handshake transcript. A PSK profile is explicitly configured on both sides, never negotiated during the handshake.
+
+Moving a suite between internal testing and public use requires a new version if any wire-visible behavior changes.
+
+## 2. Proposed suites
+
+### Default: version 2
+
+| Component | Proposal |
+| --- | --- |
+| Classical key agreement | X25519 |
+| Post-quantum KEM | ML-KEM-1024 |
+| Symmetric encryption | ChaCha20-Poly1305 |
+| Hash and key schedule | Noise with BLAKE2s |
+| Ephemeral keys | Fresh X25519 and ML-KEM keys for every handshake |
+| Optional extra secret | Pairwise 32-byte PSK, using an explicitly configured Noise PSK profile |
+
+ML-KEM-1024 is chosen for security margin while keeping handshake material to roughly 1.5 KB per public key or ciphertext. Its 1568-byte public key and 1568-byte ciphertext each need two cells before fragment overhead. That is manageable even on the lossy paths described in the transport discussion.
+
+### Conservative alternative: separate version
+
+| Component | Proposal |
+| --- | --- |
+| Classical key agreement | X25519 |
+| Primary post-quantum KEM | FrodoKEM-976 |
+| Optional third component | HQC-256, only after its final standard and the exact parameter set are fixed |
+| Symmetric encryption and hash | Same as version 2 |
+
+FrodoKEM-976 uses unstructured lattices, giving the conservative suite a different mathematical foundation from ML-KEM. The cost is substantial: its public key is 15632 bytes and its ciphertext is 15744 bytes. Each is roughly 14 cells before fragmentation overhead.
+
+HQC adds a code-based assumption, but NIST selected it as a backup to ML-KEM, not as a replacement, and its final standard is still pending. It therefore belongs in the conservative design discussion rather than the default suite. An HQC-256 ciphertext is approximately 14.4 KB, or roughly 13 cells before overhead.
+
+Both suites are hybrids. The conservative suite is not automatically more secure in every respect: larger handshakes create more loss, latency, implementation surface, and denial-of-service pressure. We need measurements before recommending it for constrained links.
+
+## 3. Combining the shared secrets
+
+The final secret must depend on every required component and on the complete handshake transcript. A conceptual combiner is:
+
+```text
+secret = BLAKE2s(
+    "mesh-suite2" ||
+    suite_version ||
+    x25519_secret ||
+    kem_secret_1 ||
+    [kem_secret_2] ||
+    [psk] ||
+    handshake_transcript
+)
+```
+
+The actual encoding must use unambiguous length prefixes or a canonical transcript encoding. The transcript covers the suite and pattern identifiers, all public keys, KEM ciphertexts, cookies, nonces, and handshake payloads required by the final Noise pattern. The resulting secret is input to the Noise key schedule, not a raw transport key used directly by an AEAD.
+
+The required property is simple: if at least one required key-establishment component remains secure, learning the other component secrets must not reveal the final session keys. Binding the transcript also prevents the same component secrets from being reused under a different suite or handshake context.
+
+This pseudocode is **not** a new KEM definition. Before freezing the specification we should either adopt a concrete, reviewed hybrid KEM and combiner or obtain cryptographic review of the Noise-specific composition. [X-Wing](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/) is useful prior art for a concrete X25519 plus ML-KEM construction and a fixed, labeled combiner. It is not a drop-in description of this Noise handshake, and the TLS `X25519MLKEM768` group is a different construction that must not be treated as interchangeable with X-Wing.
+
+Every suite needs public known-answer tests covering the combiner, transcript encoding, key schedule, and generated transport keys.
+
+## 4. Multi-cell handshake
+
+The 1200-byte cell size and cell header stay unchanged. Fragmentation is a handshake-layer concern, not a new general-purpose transport protocol.
+
+### Fragmentation and reassembly
+
+- Reassembly happens above the transport and below or alongside Noise handshake-message processing. Relays and the ordinary data path do not need to understand KEM artifacts.
+- Each reassembly state has a versioned limit for total bytes, fragment count, concurrent handshakes, and lifetime. Declared lengths that exceed the limit are rejected before allocation.
+- Overlapping, duplicate, out-of-order, truncated, and overflowing fragments have explicit rules. Invalid input drops the handshake state rather than extending its limits.
+- Incomplete states expire quickly and stale states are evicted under memory pressure.
+- Fragments use the existing handshake reliability mechanism: stop-and-wait retransmission, exponential backoff with jitter, and a bounded retry count. This does not add reliability to ordinary transport cells.
+
+### Cookie and amplification budget
+
+A responder must not allocate a multi-cell reassembly buffer merely because an unverified source sent a fragment.
+
+1. The initiator starts with a single-cell handshake initiation.
+2. The responder replies with at most one cell containing a short-lived cookie.
+3. Only after the initiator returns a valid cookie may the responder allocate bounded reassembly state and continue the handshake.
+4. Until the source is verified, the responder's total bytes sent must never exceed the bytes received from that source. Cookie replies, acknowledgements, retransmissions, and handshake messages all count against this budget.
+
+The cookie should be stateless at the responder. It can contain a timestamp and an authentication tag computed with a rotating local secret over the observed source endpoint, suite, initiation nonce or digest, and expiry. A cookie proves return reachability for that endpoint during a short window; it does not authenticate a mesh identity and must not become a long-lived tracking token.
+
+The exact cookie lifetime, secret rotation, treatment of address changes, and reassembly limits need testing over UDP, relays, Tor, and constrained links.
+
+## 5. Optional PSK mode
+
+Two peers that already know each other may configure a pairwise, uniformly random 32-byte PSK out of band, for example by showing a QR code or exchanging it in person.
+
+- Use the Noise `psk` modifier with a deliberately chosen token position. `IKpsk2` is prior art, not an automatic choice for the hybrid pattern.
+- The PSK profile and token position are part of the fixed pattern identity. There is no fallback to a non-PSK handshake when authentication fails.
+- Enforce the Noise validity rule: after processing a PSK, a party must not send encrypted data unless it has already sent an ephemeral public key. Test this rule explicitly rather than assuming every Noise library enforces it.
+- A PSK adds another secret to the key schedule. It does not replace X25519 or the KEM component.
+
+A PSK protects only the pair that holds it. It does not provide introductions to strangers, a global identity system, naming, revocation, or recovery from a lost key.
+
+## 6. Identity and naming records
+
+Session confidentiality and long-term identity are separate problems.
+
+The existing 32-byte Ed25519 address key remains the compact mesh address. Replacing every address with a large hash-based public key or signature would break the address model and put an unnecessary cost on ordinary routing and sessions.
+
+Instead, add an infrequently updated, canonically encoded identity document that:
+
+- binds the Ed25519 address key to one or more post-quantum identity keys;
+- is signed by both the classical and post-quantum keys;
+- has explicit creation, expiry, sequence, rollover, and revocation rules; and
+- can be pinned or cached by peers and referenced by signed naming records.
+
+A hash-based signature scheme such as SLH-DSA is a candidate for these rare records. Large post-quantum signatures must not be required on every packet or every session handshake.
+
+Dual signatures do not magically solve first contact or recovery. If the classical key is broken before a peer has a trusted prior document, a newly presented document may not prove continuity. Document history, pinning, rollover, revocation, and naming-record verification remain design work.
+
+## 7. Implementation and test requirements
+
+A suite is not ready to ship until all of the following are true:
+
+- Use maintained, audited implementations of X25519, ML-KEM, FrodoKEM, HQC when applicable, ChaCha20-Poly1305, and BLAKE2s. No handwritten primitives or unreviewed combiners.
+- Generate fresh ephemeral KEM keys for every handshake. Reused encapsulation keys are forbidden because they magnify the impact of decapsulation and implicit-rejection bugs.
+- Test the full Fujisaki-Okamoto re-encryption and comparison path, including malformed ciphertexts and implicit rejection. Do not let optimized comparison code skip required checks.
+- Enforce Noise PSK validity rules and reject mismatched pattern names, suite identifiers, and downgrade attempts.
+- Require constant-time secret-dependent operations and clear secret material when it is no longer needed, within the guarantees of the implementation language and runtime.
+- Publish known-answer tests for each primitive, the combiner, Noise key schedule, canonical transcript, and final transport keys.
+- Test fragmentation with loss, duplication, reordering, overlap, overflow, stale cookies, replayed cookies, retries, timeouts, and memory-pressure eviction.
+- Measure handshake completion time, bytes on the wire, amplification ratio, memory use, and failure rates over lossy UDP, relays, Tor, and constrained links.
+
+Recent cryptographic implementation failures are a reminder that a sound algorithm is not enough. In particular, test suites should include regressions for incomplete Fujisaki-Okamoto comparisons such as the issues described in CVE-2026-6330 and CVE-2026-10097, and for missing Noise PSK validity enforcement such as CVE-2026-24785.
+
+When this suite ships, the primitive assumptions and confidentiality rows in [THREAT_MODEL.md](THREAT_MODEL.md) must be updated at the same time. Until then, this document makes no change to the project's shipped security claims.
+
+## 8. Open questions
+
+- What exact Noise pattern and token sequence composes classical ephemeral DH, a post-quantum KEM, and the existing IK or XX identity flows?
+- Should we adopt a concrete CFRG hybrid KEM directly, or define a Noise-specific transcript combiner and obtain independent review?
+- Where exactly does the optional PSK token go, and how are base and PSK profiles assigned version or pattern identifiers?
+- What cookie lifetime, rotation schedule, reassembly limits, and retry counts survive real network conditions without enabling amplification or memory exhaustion?
+- What canonical identity-document format, document history, rollover, and revocation rules preserve identity when one signing system fails?
+- Does the conservative suite need HQC as a third component, and what final standard and parameter set would allow it to graduate from this draft?
+- What do the default and conservative suites cost over Tor and constrained links, and is the added diversity worth the extra handshake loss and latency?
+
+## References
+
+- [Noise Protocol Framework: PSK modifier and validity rules](https://noiseprotocol.org/noise.html#the-psk-modifier)
+- [NIST FIPS 203: Module-Lattice-Based Key-Encapsulation Mechanism Standard](https://doi.org/10.6028/NIST.FIPS.203)
+- [CFRG X-Wing draft](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/)
+- [FrodoKEM](https://frodokem.org/)
+- [HQC](https://pqc-hqc.org/)
+- [mesh discussion #18](https://github.com/codehubbers/mesh/discussions/18)
