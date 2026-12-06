@@ -93,6 +93,10 @@ A responder must not allocate a multi-cell reassembly buffer merely because an u
 3. Only after the initiator returns a valid cookie may the responder allocate bounded reassembly state and continue the handshake.
 4. Until the source is verified, the responder's total bytes sent must never exceed the bytes received from that source. Cookie replies, acknowledgements, retransmissions, and handshake messages all count against this budget.
 
+When the responder's expected post-quantum flight is larger than the initiator's next flight, the initiator adds dummy handshake cells until its flight covers the expected response. The required padding target is fixed by the suite and flight type rather than chosen dynamically. The responder tracks `bytes_received` per unverified source and refuses to emit cell `N+1` until incoming initiator cells cover that cell's byte budget. These padding cells have no additional handshake semantics.
+
+Initiator padding and the cookie solve different problems: padding preserves the amplification budget, while the cookie establishes return reachability before reassembly allocation. Neither replaces the other.
+
 The cookie should be stateless at the responder. It can contain a timestamp and an authentication tag computed with a rotating local secret over the observed source endpoint, suite, initiation nonce or digest, and expiry. A cookie proves return reachability for that endpoint during a short window; it does not authenticate a mesh identity and must not become a long-lived tracking token.
 
 The exact cookie lifetime, secret rotation, treatment of address changes, and reassembly limits need testing over UDP, relays, Tor, and constrained links.
