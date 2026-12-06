@@ -18,6 +18,8 @@ The existing rule still holds: the version byte selects a complete parameter set
 
 Moving a suite between internal testing and public use requires a new version if any wire-visible behavior changes.
 
+This deliberately supersedes the earlier suggestion in [discussion #13](https://github.com/codehubbers/mesh/discussions/13) that version 1 ships unchanged as classical Noise. No implementation exists yet, so making the first public suite hybrid leaves no recorded user traffic behind on a classical-only release.
+
 ## 2. Proposed suites
 
 ### Default: version 2
@@ -31,7 +33,7 @@ Moving a suite between internal testing and public use requires a new version if
 | Ephemeral keys | Fresh X25519 and ML-KEM keys for every handshake |
 | Optional extra secret | Pairwise 32-byte PSK, using an explicitly configured Noise PSK profile |
 
-ML-KEM-1024 is chosen for security margin while keeping handshake material to roughly 1.5 KB per public key or ciphertext. Its 1568-byte public key and 1568-byte ciphertext each need two cells before fragment overhead. That is manageable even on the lossy paths described in the transport discussion.
+ML-KEM-1024 is chosen for security margin while keeping handshake material to roughly 1.5 KB per public key or ciphertext. Its 1568-byte public key and 1568-byte ciphertext each need two cells, even with the 1172-byte sealed payload available in each cell. Whether that is manageable on lossy paths is an expectation to measure, not a performance result.
 
 ### Conservative alternative: separate version
 
@@ -64,7 +66,7 @@ secret = BLAKE2s(
 )
 ```
 
-The actual encoding must use unambiguous length prefixes or a canonical transcript encoding. The transcript covers the suite and pattern identifiers, all public keys, KEM ciphertexts, cookies, nonces, and handshake payloads required by the final Noise pattern. The resulting secret is input to the Noise key schedule, not a raw transport key used directly by an AEAD.
+Every secret and the transcript must be separately length-prefixed and consumed in exactly the order shown above. Optional inputs need explicit presence tags rather than disappearing from the concatenation. The transcript itself needs a canonical encoding and covers the suite and pattern identifiers, all public keys, KEM ciphertexts, cookies, nonces, and handshake payloads required by the final Noise pattern. The resulting secret is input to the Noise key schedule, not a raw transport key used directly by an AEAD.
 
 The required property is simple: if at least one required key-establishment component remains secure, learning the other component secrets must not reveal the final session keys. Binding the transcript also prevents the same component secrets from being reused under a different suite or handshake context.
 
@@ -74,7 +76,7 @@ Every suite needs public known-answer tests covering the combiner, transcript en
 
 ## 4. Multi-cell handshake
 
-The 1200-byte cell size and cell header stay unchanged. Fragmentation is a handshake-layer concern, not a new general-purpose transport protocol.
+The 1200-byte cell size and cell header stay unchanged. Bytes 28 to 1199 provide 1172 bytes of sealed payload per cell before authentication and fragmentation overhead. The cell counts above are therefore lower bounds; exact counts must be calculated from the encoded flights. Fragmentation is a handshake-layer concern, not a new general-purpose transport protocol.
 
 ### Fragmentation and reassembly
 
@@ -116,14 +118,16 @@ A PSK protects only the pair that holds it. It does not provide introductions to
 
 Session confidentiality and long-term identity are separate problems.
 
-The existing 32-byte Ed25519 address key remains the compact mesh address. Replacing every address with a large hash-based public key or signature would break the address model and put an unnecessary cost on ordinary routing and sessions.
+Suite 2 proposes an Ed25519 signing public key as a new compact 32-byte mesh address. No merged document currently defines that address key; this is part of the proposal, not an existing wire-format fact. Replacing every address with a large hash-based public key or signature would break the compact model and put an unnecessary cost on ordinary routing and sessions.
 
-Instead, add an infrequently updated, canonically encoded identity document that:
+Add an infrequently updated, canonically encoded identity document that:
 
-- binds the Ed25519 address key to one or more post-quantum identity keys;
-- is signed by both the classical and post-quantum keys;
+- binds the proposed Ed25519 address key, the existing X25519 Noise static key, and one or more post-quantum identity keys;
+- is signed by both the Ed25519 and post-quantum signing keys;
 - has explicit creation, expiry, sequence, rollover, and revocation rules; and
 - can be pinned or cached by peers and referenced by signed naming records.
+
+The Ed25519 and X25519 keys are separate key objects, not silently converted or reused. The document signatures authenticate the X25519 static key binding, while the Noise handshake proves possession of that static key. Together those steps bind the compact address and identity document to the session peer.
 
 A hash-based signature scheme such as SLH-DSA is a candidate for these rare records. Large post-quantum signatures must not be required on every packet or every session handshake.
 
@@ -163,4 +167,7 @@ When this suite ships, the primitive assumptions and confidentiality rows in [TH
 - [CFRG X-Wing draft](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/)
 - [FrodoKEM](https://frodokem.org/)
 - [HQC](https://pqc-hqc.org/)
+- [NVD: CVE-2026-6330, wolfSSL ML-KEM comparison on ARM64 NEON](https://nvd.nist.gov/vuln/detail/CVE-2026-6330)
+- [NVD: CVE-2026-10097, wolfSSL ML-KEM comparison on AVX2](https://nvd.nist.gov/vuln/detail/CVE-2026-10097)
+- [NVD: CVE-2026-24785, Clatter Noise PSK validity enforcement](https://nvd.nist.gov/vuln/detail/CVE-2026-24785)
 - [mesh discussion #18](https://github.com/codehubbers/mesh/discussions/18)
