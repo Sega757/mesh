@@ -112,4 +112,27 @@ To avoid receiver-side lockstep and desynchronization under UDP packet loss, eac
 ### Authenticated transition and DoS bounds
 
 - Forward epoch jumps are capped at `current_epoch + 1` (larger jumps are dropped before decryption).
-- The receiver derives `next_key` speculatively, caches it, and rate
+- The receiver derives `next_key` speculatively, caches it, and rate-limits failed verification attempts against it.
+- Directional session state (`current_epoch`, active key, and active replay window) is mutated **only** after AEAD authentication succeeds. A forged future nonce costs at most one cached AEAD check and causes no state change.
+
+### Previous-key grace window
+
+- To tolerate in-flight UDP reordering across an epoch boundary, the receiver retains `prev_key` **together with the old epoch's replay window** for a strictly bounded, versioned grace cap, then zeroizes and discards both together.
+- The grace cap is non-extendable: receiving or replaying old-epoch cells does not reset the timer.
+- A delayed old-epoch cell arriving within the grace cap is first checked against the **old epoch's replay window** before decryption, and only then authenticated against `prev_key`.
+- Once the grace cap expires, both `prev_key` and the old epoch's replay state are discarded; any cell from an older epoch fails closed as a replay, even if it would otherwise have decrypted.
+
+### Required test vectors
+
+Any implementation must cover at minimum:
+1. **Count-triggered epoch boundary:** sending 2^16 messages in an epoch triggers `Rekey()` and advances the sender to `(current_epoch + 1) << 16` (sequence `0`), with the receiver transitioning cleanly on the first cell of the new epoch.
+2. **Delayed in-window cell:** an out-of-order old-epoch cell arriving before the grace cap is checked against the old epoch's replay window before decryption and authenticates against `prev_key`.
+3. **Expired grace cap:** an old-epoch cell arriving after the grace cap fails closed as a replay, with both `prev_key` and the old replay window already discarded.
+4. **Forged future epoch:** an unauthenticated cell with `current_epoch + 1` consumes at most one cached AEAD verification and leaves `current_epoch` and active keys unchanged.
+5. **Stale cached-key disposal:** a speculatively cached `next_key` is zeroized/cleared on epoch commit and on full re-handshake, so stale speculative keys are never reused across transitions or sessions.
+6. **Cross-boundary burst loss:** dropping a contiguous burst of cells across a 2^16 boundary recovers cleanly on the first valid cell of the new epoch without stalling the direction.
+
+## Open questions
+
+- Data reliability: option (a), (b) or (c) above
+- What exactly goes in the 4-byte relay hint
