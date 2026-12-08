@@ -58,4 +58,73 @@ Each session has a random 16-byte session id, chosen by the initiator, carried i
 
 ## Data reliability: open decision
 
-Who owns loss recovery for data cells is deliberately left open. The three candidates from
+Who owns loss recovery for data cells is deliberately left open. The three candidates from the thread:
+
+- (a) v0 is unreliable and pushes reliability to whatever runs on top. Honest, annoying.
+- (b) Minimal ack scheme: sequence numbers come from the on-wire nonce counter, stop and wait, no congestion control beyond a fixed rate limit. The cheapest thing that makes two laptops sharing files not miserable.
+- (c) Full reliability plus congestion control. QUIC territory, and we said later.
+
+Leaning (b), with the rate limit as a versioned parameter so (c) can replace it later. This is the main thing to settle before the first implementation.
+
+## Relay cells
+
+v0 relays are single hop. The outer header (type, destination prefix, hint) is plaintext because the relay needs it to forward. The sealed payload is the end-to-end cell for the destination. This matches the threat model exactly: the relay learns the endpoint pair, timing and volume, and nothing more. Multi hop arrives together with layered encryption and gets its own format version.
+
+## Dummy cells
+
+A dummy is a transport cell whose sealed payload decodes to "no data", sent on an idle timer. Off by default per the threat model, but indistinguishable on the outside from real traffic, and it lets us exercise cover traffic behavior before it is ever promised.
+
+## TCP transport conditions
+
+The TCP fallback discussed in the transport thread follows the same rules: fixed size cells, same padding. We accept head-of-line blocking on TCP: fine for an ingress path, never the default path.
+
+## What is deliberately not here
+
+- Multiplexing: one logical stream per session in v0
+- 0-RTT data: see the handshake section
+- Cover traffic: the wire format leaves room, the default stays off
+- QUIC: a later transport whose selling point is camouflage, not a v0 dependency
+
+## Rekey and key epochs
+
+Transport keys, nonce counters, rekey timers, and epoch states are strictly **per-direction** (each sender drives its own direction independently, and each receiver tracks incoming state per direction).
+
+To avoid receiver-side lockstep and desynchronization under UDP packet loss, each direction's 64-bit on-wire nonce is strictly monotonic across rekeys and resets only on a full re-handshake (when `session_id` also rotates). The replay window stays continuous across the entire session lifetime for that direction.
+
+### Implicit key epoch
+
+- For a given direction, the key epoch is derived directly from the upper bits of the nonce: `epoch = nonce >> 16`.
+- This requires no additional header fields and leaves the 2 reserved bytes untouched.
+- A burst of lost cells across a 2^16 boundary does not desynchronize the receiver; the first valid arriving cell from the new epoch explicitly identifies it.
+
+### Sender-driven timer rekey
+
+- The 2-minute rekey timer is local to each sender direction.
+- When the timer fires before 2^16 messages are sent on that direction, the sender jumps its nonce to the start of the next epoch (`nonce = (current_epoch + 1) << 16`) and calls `Rekey()`.
+- The receiver follows the wire: the first authenticated cell from the new epoch triggers the receiver's transition for that direction.
+
+### Authenticated transition and DoS bounds
+
+- Forward epoch jumps are capped at `current_epoch + 1` (larger jumps are dropped before decryption).
+- The receiver derives `next_key` speculatively, caches it, and rate-limits failed verification attempts against it.
+- Directional session state (`current_epoch`, active key) is mutated **only** after AEAD authentication succeeds. A forged future nonce costs at most one cached AEAD check and causes no state change.
+
+### Previous-key grace window
+
+- To tolerate in-flight UDP reordering across an epoch boundary, the receiver retains `prev_key` for a strictly bounded, versioned grace cap (and within the existing replay window), then zeroizes it.
+- The grace cap is non-extendable: receiving or replaying old-epoch cells does not reset the timer.
+- A delayed old-epoch cell arriving within the grace cap authenticates against `prev_key` and is checked against the existing replay window.
+- Once the grace cap expires and `prev_key` is cleared, any cell from an older epoch fails closed as a replay, even if it would otherwise have decrypted.
+
+### Required test vectors
+
+Any implementation must cover at minimum:
+1. **Delayed in-window cell:** an out-of-order old-epoch cell arriving before the grace cap authenticates against `prev_key` and is deduplicated by the replay window.
+2. **Expired grace cap:** an old-epoch cell arriving after the grace cap fails closed as a replay.
+3. **Forged future epoch:** an unauthenticated cell with `current_epoch + 1` consumes at most one cached AEAD verification and leaves `current_epoch` and active keys unchanged.
+4. **Cross-boundary burst loss:** dropping a contiguous burst of cells across a 2^16 boundary recovers cleanly on the first valid cell of the new epoch without stalling the direction.
+
+## Open questions
+
+- Data reliability: option (a), (b) or (c) above
+- What exactly goes in the 4-byte relay hint
