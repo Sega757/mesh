@@ -17,6 +17,7 @@ This document is deliberately small. It says what a cell looks like on the wire,
 - Rekey: every 2 minutes or 2^16 messages, whichever comes first
 - Re-handshake: every hour
 - Cipher suite: Noise (IK when the peer key is known, XX otherwise), ChaCha20-Poly1305, BLAKE2s. One fixed suite, no negotiation
+- Previous-key grace cap: 10 seconds (versioned parameter; non-extendable)
 
 ## Cell layout
 
@@ -84,8 +85,9 @@ The TCP fallback discussed in the transport thread follows the same rules: fixed
 - Cover traffic: the wire format leaves room, the default stays off
 - QUIC: a later transport whose selling point is camouflage, not a v0 dependency
 
+## Rekey and key epochs
+
 ## Open questions
 
 - Data reliability: option (a), (b) or (c) above
 - What exactly goes in the 4-byte relay hint
-- How rekey interacts with the nonce counter and replay window: does the counter keep climbing across rekeys, or reset with a key epoch? Same family as the rekey drift question in the threat model
