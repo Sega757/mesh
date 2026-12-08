@@ -58,36 +58,4 @@ Each session has a random 16-byte session id, chosen by the initiator, carried i
 
 ## Data reliability: open decision
 
-Who owns loss recovery for data cells is deliberately left open. The three candidates from the thread:
-
-- (a) v0 is unreliable and pushes reliability to whatever runs on top. Honest, annoying.
-- (b) Minimal ack scheme: sequence numbers come from the on-wire nonce counter, stop and wait, no congestion control beyond a fixed rate limit. The cheapest thing that makes two laptops sharing files not miserable.
-- (c) Full reliability plus congestion control. QUIC territory, and we said later.
-
-Leaning (b), with the rate limit as a versioned parameter so (c) can replace it later. This is the main thing to settle before the first implementation.
-
-## Relay cells
-
-v0 relays are single hop. The outer header (type, destination prefix, hint) is plaintext because the relay needs it to forward. The sealed payload is the end-to-end cell for the destination. This matches the threat model exactly: the relay learns the endpoint pair, timing and volume, and nothing more. Multi hop arrives together with layered encryption and gets its own format version.
-
-## Dummy cells
-
-A dummy is a transport cell whose sealed payload decodes to "no data", sent on an idle timer. Off by default per the threat model, but indistinguishable on the outside from real traffic, and it lets us exercise cover traffic behavior before it is ever promised.
-
-## TCP transport conditions
-
-The TCP fallback discussed in the transport thread follows the same rules: fixed size cells, same padding. We accept head-of-line blocking on TCP: fine for an ingress path, never the default path.
-
-## What is deliberately not here
-
-- Multiplexing: one logical stream per session in v0
-- 0-RTT data: see the handshake section
-- Cover traffic: the wire format leaves room, the default stays off
-- QUIC: a later transport whose selling point is camouflage, not a v0 dependency
-
-## Rekey and key epochs
-
-## Open questions
-
-- Data reliability: option (a), (b) or (c) above
-- What exactly goes in the 4-byte relay hint
+Who owns loss recovery for data cells is deliberately left open. The three candidates from
