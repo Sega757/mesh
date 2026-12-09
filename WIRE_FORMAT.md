@@ -105,9 +105,10 @@ To avoid receiver-side lockstep and desynchronization under UDP packet loss, eac
 
 ### Sender-driven rekey triggers (count and timer)
 
-- **Message-count trigger:** after sending the 2^16-th message in an epoch (sequence `0xFFFF`), the sender calls `Rekey()` and starts the next epoch at sequence `0` (`nonce = (current_epoch + 1) << 16`).
-- **Timer trigger:** the 2-minute rekey timer is local to each sender direction. When the timer fires before 2^16 messages are sent on that direction, the sender jumps its nonce to the start of the next epoch (`nonce = (current_epoch + 1) << 16`) and calls `Rekey()`.
-- In both cases, the receiver follows the wire: the first authenticated cell from the new epoch triggers the receiver's transition for that direction.
+- **Message-count trigger:** after sending the 2^16-th message in an epoch (sequence `0xFFFF`), the sender unconditionally calls `Rekey()` and starts the next epoch at sequence `0` (`nonce = (current_epoch + 1) << 16`).
+- **Timer trigger (with liveness hold):** the 2-minute rekey timer is local to each sender direction. When the timer fires before 2^16 messages are sent on that direction, the sender advances to the next epoch (`nonce = (current_epoch + 1) << 16` and `Rekey()`) **only if** it has received at least one authenticated cell from the peer since entering `current_epoch` (proving peer liveness). If no peer cell has been authenticated during `current_epoch` (e.g., during a network outage), the sender holds the timer jump until peer liveness resumes. This bounds timer-driven drift to at most `+1` epoch regardless of outage duration while keeping the `+1` receiver cap intact.
+- A direction whose peer sends nothing back (one-way traffic with dummy cells off) therefore rekeys only on the count trigger until the next full re-handshake.
+- **Receiver clock rule:** the receiver **never** rekeys an incoming direction on its own local clock; incoming epoch transitions are strictly wire-driven by the first authenticated cell from the new epoch.
 
 ### Authenticated transition and DoS bounds
 
@@ -131,6 +132,7 @@ Any implementation must cover at minimum:
 4. **Forged future epoch:** an unauthenticated cell with `current_epoch + 1` consumes at most one cached AEAD verification and leaves `current_epoch` and active keys unchanged.
 5. **Stale cached-key disposal:** a speculatively cached `next_key` is zeroized/cleared on epoch commit and on full re-handshake, so stale speculative keys are never reused across transitions or sessions.
 6. **Cross-boundary burst loss:** dropping a contiguous burst of cells across a 2^16 boundary recovers cleanly on the first valid cell of the new epoch without stalling the direction.
+7. **Multi-interval outage recovery:** after peer liveness is observed in epoch `E`, drop all traffic for two or more timer intervals (e.g., 5 minutes) while the sender continues sending low-volume cells or keepalives. Verify the sender advances at most once (to `E + 1`) and holds further timer jumps; when connectivity returns, the first valid cell from `E + 1` authenticates and transitions the receiver immediately without stalling until the hourly re-handshake.
 
 ## Open questions
 
